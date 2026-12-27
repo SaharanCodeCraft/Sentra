@@ -1,3 +1,4 @@
+const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000';
 import React, { useState, useRef } from 'react';
 import './App.css';
 
@@ -48,9 +49,10 @@ function App() {
     
     const formData = new FormData();
     files.forEach(file => formData.append('files', file));
+    formData.append('namespace', 'sentra-final-test');
 
     try {
-      const response = await fetch('http://localhost:8000/upload', {
+      const response = await fetch(`${API_BASE_URL}/upload`, {
         method: 'POST',
         body: formData,
       });
@@ -80,7 +82,7 @@ function App() {
   const handleClearFiles = async () => {
     try {
       // Tell Python to wipe Pinecone
-      await fetch('http://localhost:8000/clear', { method: 'DELETE' });
+      await fetch(`${API_BASE_URL}/clear`, { method: 'DELETE' });
       // Clear the frontend UI
       setUploadedFiles([]);
       setAnalysis(null);
@@ -115,10 +117,12 @@ function App() {
     }, 100);
 
     try {
-      const response = await fetch('http://localhost:8000/analyze', {
+      const response = await fetch(	`${API_BASE_URL}/analyze`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: input }), 
+        body: JSON.stringify({
+          text: input,
+          namespace: 'sentra-final-test'}),
       });
 
       const data = await response.json();
@@ -248,6 +252,34 @@ function App() {
                     <h4>Safer Alternative</h4>
                     <p>{analysis.alternatives}</p>
                   </div>
+                  <div className="res-block full-width">
+  <h4>Evidence Sources</h4>
+
+  {analysis.citations?.length > 0 ? (
+    analysis.citations.map((citation, index) => (
+      <div key={index} className="citation-item">
+        <p>
+          <strong>Source:</strong> {citation.source}
+        </p>
+        <p>
+          <strong>Page:</strong> {citation.page || 'Not available'}
+        </p>
+        <p>{citation.excerpt}</p>
+      </div>
+    ))
+  ) : (
+    <p>No supporting citations available.</p>
+  )}
+</div>
+
+<div className="res-block full-width">
+  <h4>Review Status</h4>
+  <p>
+    {analysis.reviewRequired
+      ? 'Manual review required'
+      : 'Automated assessment completed'}
+  </p>
+</div>
                 </div>
               </div>
             ) : null}
