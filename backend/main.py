@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import threading
 import json
 import logging
 import os
@@ -18,6 +20,7 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from pinecone import Pinecone
+from llama_index.core.node_parser import SentenceSplitter
 from llama_index.core import (
     Document,
     Settings,
@@ -83,6 +86,7 @@ if RETRIEVAL_TOP_K < 1 or RERANK_TOP_N < 1:
 UPLOAD_DIR = PROJECT_ROOT / "uploaded_docs"
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 ALLOWED_EXTENSIONS = {".pdf", ".txt"}
+INGESTION_LOCK = threading.Lock()
 
 
 # ---------------------------------------------------------------------------
@@ -167,6 +171,28 @@ logger.info("SENTRA initialization complete.")
 # 5. Helpers
 # ---------------------------------------------------------------------------
 
+def deterministic_chunk_id(index: int, document: Document) -> str:
+    """Generate a stable ID for each chunk of a document."""
+    value = f"{document.id_}:{index}"
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+CHUNK_PARSER = SentenceSplitter(
+    chunk_size=CHUNK_SIZE,
+    chunk_overlap=CHUNK_OVERLAP,
+    id_func=deterministic_chunk_id,
+)
+
+
+def calculate_file_hash(path: Path) -> str:
+    """Return the SHA-256 fingerprint of a file."""
+    sha256 = hashlib.sha256()
+    with path.open("rb") as file:
+        for chunk in iter(lambda: file.read(1024 * 1024), b""):
+            sha256.update(chunk)
+    return sha256.hexdigest()
+
+
 def validate_namespace(namespace: str) -> str:
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,63}", namespace or ""):
         raise HTTPException(status_code=400, detail="Invalid namespace name.")
@@ -223,6 +249,7 @@ def read_uploaded_file(path: Path, original_name: str) -> list[Document]:
         raise ValueError(f"Unsupported extension: {extension}")
 
     clean_docs: list[Document] = []
+    file_hash = calculate_file_hash(path)
     for index, doc in enumerate(documents, start=1):
         content = doc.text or ""
         if not content.strip():
@@ -231,6 +258,11 @@ def read_uploaded_file(path: Path, original_name: str) -> list[Document]:
         metadata = dict(doc.metadata or {})
         metadata["source"] = original_name
         metadata["file_name"] = original_name
+        metadata["file_sha256"] = file_hash
+        metadata["page_number"] = index
+        doc.id_ = hashlib.sha256(
+            f"{file_hash}:{index}".encode("utf-8")
+        ).hexdigest()
         metadata["page_label"] = str(
             metadata.get("page_label")
             or metadata.get("page")
@@ -597,23 +629,44 @@ async def upload_files(
         )
 
         def ingest() -> int:
-            all_documents: list[Document] = []
-            for path, original_name in saved_files:
-                all_documents.extend(read_uploaded_file(path, original_name))
+            with INGESTION_LOCK:
+                logger.info(
+                    "Starting ingestion of %d files into namespace '%s'.",
+                    len(saved_files),
+                    namespace,
+                )
 
-            if not all_documents:
-                raise ValueError("No readable text was found in the uploaded files.")
+                all_documents: list[Document] = []
+                for path, original_name in saved_files:
+                    documents = read_uploaded_file(path, original_name)
+                    if not documents:
+                        logger.warning(
+                            "No readable content found in file: %s",
+                            original_name,
+                        )
+                        continue
+                    all_documents.extend(documents)
 
-            vector_store = get_vector_store(namespace)
-            storage_context = StorageContext.from_defaults(
-                vector_store=vector_store
-            )
-            VectorStoreIndex.from_documents(
-                all_documents,
-                storage_context=storage_context,
-                show_progress=False,
-            )
-            return len(all_documents)
+                if not all_documents:
+                    raise ValueError("No readable text was found in the uploaded files.")
+
+                vector_store = get_vector_store(namespace)
+                storage_context = StorageContext.from_defaults(
+                    vector_store=vector_store
+                )
+                VectorStoreIndex.from_documents(
+                    all_documents,
+                    storage_context=storage_context,
+                    show_progress=False,
+                    transformations=[CHUNK_PARSER],
+                )
+
+                logger.info(
+                    "Successfully indexed %d pages into namespace '%s'.",
+                    len(all_documents),
+                    namespace,
+                )
+                return len(all_documents)
 
         page_count = await run_in_threadpool(ingest)
 
