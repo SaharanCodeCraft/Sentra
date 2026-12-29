@@ -68,6 +68,7 @@ MAX_TOTAL_UPLOAD_SIZE = int(
 ) * 1024 * 1024
 RETRIEVAL_TOP_K = int(os.getenv("RETRIEVAL_TOP_K", "4"))
 RERANK_TOP_N = int(os.getenv("RERANK_TOP_N", "3"))
+RERANK_ENABLED = os.getenv("RERANK_ENABLED", "false").lower() == "true"
 CHUNK_SIZE = int(os.getenv("CHUNK_SIZE", "512"))
 CHUNK_OVERLAP = int(os.getenv("CHUNK_OVERLAP", "50"))
 OLLAMA_NUM_PREDICT = int(os.getenv("OLLAMA_NUM_PREDICT", "256"))
@@ -119,8 +120,6 @@ _origins = [
     ).split(",")
     if item.strip()
 ]
-
-print(f"[CORS DEBUG] Allowed origins at startup: {_origins}", flush=True)
 
 app.add_middleware(
     CORSMiddleware,
@@ -1068,10 +1067,18 @@ async def analyze_scenario(request: AnalysisRequest):
                 )
             if not candidates:
                 return []
-            ranked = reranker.postprocess_nodes(
-                candidates,
-                query_str=request.text,
-            )
+            if RERANK_ENABLED:
+                logger.info("Cross-encoder reranking enabled.")
+                ranked = reranker.postprocess_nodes(
+                    candidates,
+                    query_str=request.text,
+                )
+            else:
+                logger.info(
+                    "Cross-encoder reranking disabled; "
+                    "using Pinecone similarity ranking."
+                )
+                ranked = candidates[:RERANK_TOP_N]
             for i, candidate in enumerate(ranked, 1):
                 metadata = candidate.node.metadata or {}
                 logger.info(
