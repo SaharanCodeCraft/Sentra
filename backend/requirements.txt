@@ -11,7 +11,7 @@ pinecone
 # RAG and document processing
 llama-index
 llama-index-vector-stores-pinecone
-llama-index-embeddings-huggingface
+llama-index-embeddings-fastembed
 llama-index-readers-file
-sentence-transformers
+fastembed
 pypdf

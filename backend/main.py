@@ -10,7 +10,9 @@ import re
 import shutil
 import uuid
 from pathlib import Path
-from typing import Literal
+from typing import Literal, List, Optional
+
+from pydantic import PrivateAttr
 
 import requests
 from dotenv import load_dotenv
@@ -27,9 +29,11 @@ from llama_index.core import (
     StorageContext,
     VectorStoreIndex,
 )
-from llama_index.embeddings.huggingface import HuggingFaceEmbedding
+from llama_index.embeddings.fastembed import FastEmbedEmbedding
 from llama_index.readers.file import PDFReader
-from llama_index.core.postprocessor import SentenceTransformerRerank
+from fastembed.rerank.cross_encoder import TextCrossEncoder
+from llama_index.core.postprocessor.types import BaseNodePostprocessor
+from llama_index.core.schema import NodeWithScore, QueryBundle, MetadataMode
 from llama_index.vector_stores.pinecone import PineconeVectorStore
 
 
@@ -144,20 +148,76 @@ class AnalysisResponse(BaseModel):
     reviewRequired: bool = True
 
 
+class FastEmbedReranker(BaseNodePostprocessor):
+    """Memory-efficient ONNX cross-encoder reranker."""
+
+    model_name: str = "Xenova/ms-marco-MiniLM-L-6-v2"
+    top_n: int = 3
+    keep_retrieval_score: bool = False
+
+    _model: TextCrossEncoder = PrivateAttr()
+
+    def model_post_init(self, __context):
+        self._model = TextCrossEncoder(
+            model_name=self.model_name,
+            lazy_load=True,
+        )
+
+    def _postprocess_nodes(
+        self,
+        nodes: List[NodeWithScore],
+        query_bundle: Optional[QueryBundle] = None,
+    ) -> List[NodeWithScore]:
+
+        if query_bundle is None:
+            raise ValueError("Missing query bundle.")
+
+        if not nodes:
+            return []
+
+        documents = [
+            node.node.get_content(metadata_mode=MetadataMode.EMBED)
+            for node in nodes
+        ]
+
+        scores = list(
+            self._model.rerank(query_bundle.query_str, documents)
+        )
+
+        if len(scores) != len(nodes):
+            raise ValueError("Unexpected number of reranking scores.")
+
+        for node, score in zip(nodes, scores):
+            if self.keep_retrieval_score:
+                node.node.metadata["retrieval_score"] = node.score
+            node.score = float(score)
+
+        return sorted(
+            nodes,
+            key=lambda item: item.score,
+            reverse=True,
+        )[:self.top_n]
+
+
 # ---------------------------------------------------------------------------
 # 4. AI and database initialization
 # ---------------------------------------------------------------------------
 
 logger.info("Loading embedding model: %s", EMBEDDING_MODEL)
-Settings.embed_model = HuggingFaceEmbedding(model_name=EMBEDDING_MODEL)
+Settings.embed_model = FastEmbedEmbedding(
+    model_name=EMBEDDING_MODEL,
+    lazy_load=True,
+)
 Settings.chunk_size = CHUNK_SIZE
 Settings.chunk_overlap = CHUNK_OVERLAP
 # SENTRA calls Ollama directly; LlamaIndex's implicit LLM is not used.
 Settings.llm = None
 
 logger.info("Loading cross-encoder reranker.")
-reranker = SentenceTransformerRerank(
-    model=os.getenv("RERANKER_MODEL", "cross-encoder/ms-marco-MiniLM-L-6-v2"),
+reranker = FastEmbedReranker(
+    model_name=os.getenv(
+        "RERANKER_MODEL", "Xenova/ms-marco-MiniLM-L-6-v2"
+    ),
     top_n=RERANK_TOP_N,
 )
 
