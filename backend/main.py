@@ -120,6 +120,8 @@ _origins = [
     if item.strip()
 ]
 
+print(f"[CORS DEBUG] Allowed origins at startup: {_origins}", flush=True)
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_origins,
