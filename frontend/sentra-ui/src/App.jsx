@@ -79,17 +79,13 @@ function App() {
     }
   };
 
-  const handleClearFiles = async () => {
-    try {
-      // Tell Python to wipe Pinecone
-      await fetch(`${API_BASE_URL}/clear`, { method: 'DELETE' });
-      // Clear the frontend UI
-      setUploadedFiles([]);
-      setAnalysis(null);
-      setShowResult(false);
-    } catch (error) {
-      console.error("Failed to clear database:", error);
-    }
+  const handleClearFiles = () => {
+    // Reset the interface only. Never delete shared Pinecone data here.
+    setUploadedFiles([]);
+    setAnalysis(null);
+    setShowResult(false);
+    setInput('');
+    setUploadStatus('');
   };
 
   // ==========================================
@@ -175,7 +171,7 @@ function App() {
               <p>Drop your internal policy PDFs or compliance JSONs here</p>
             )}
 
-            <input type="file" multiple ref={fileInputRef} onChange={onFileSelect} style={{ display: 'none' }} accept=".pdf,.txt,.json" />
+            <input type="file" multiple ref={fileInputRef} onChange={onFileSelect} style={{ display: 'none' }} accept=".pdf,.txt" />
             <button className="btn-secondary" onClick={() => fileInputRef.current.click()} disabled={uploadStatus === 'uploading'}>
               {uploadStatus === 'uploading' ? 'Processing...' : 'Upload Files'}
             </button>
@@ -193,7 +189,7 @@ function App() {
                   <div key={index} className="file-chip">
                     <span className="file-icon">📄</span>
                     <span className="file-name">{fileName}</span>
-                    <button className="remove-btn" onClick={handleClearFiles} title="Remove file and clear database">
+                    <button className="remove-btn" onClick={handleClearFiles} title="Remove file from this session">
                       ✕
                     </button>
                   </div>
